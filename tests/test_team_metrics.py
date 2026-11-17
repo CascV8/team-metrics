@@ -42,3 +42,28 @@ def test_roster_ratings_and_curve():
     assert abs(teams._blend(by) - 70 * 2 / 3) < 1e-9        # not swamped by the defenceman's ice time
     assert teams.curve(3, [1, 2, 3, 4]) == 62.5
     assert teams.curve(None, [1]) is None
+
+
+def test_shipped_pool():
+    """Earlier seasons' skater metrics ship with the package and reach back about ten seasons."""
+    from team_metrics import teams
+    pool = teams.shipped_pool()
+    assert min(pool) <= 2016 and len(pool) >= 7
+    assert all(len(t) >= 30 for t in pool.values())
+    assert all({"Forwards", "Blueline", "Offence", "Goaltending"} <= set(r) for t in pool.values() for r in t.values())
+
+
+def test_skater_metrics():
+    from team_metrics import teams
+    row = lambda pid, pos, toi, ovr, cat: {"id": pid, "team": "VAN", "pos": pos, "gp": 10, "toi": toi,
+                                          "modes": {"5v5": {"overall": [ovr, 0], "cats": {"Offence": [cat, 0], "Competition": [1, 0]}}}}
+    m = teams.skater_metrics([row(1, "C", 20, 80, 90), row(2, "D", 25, 50, 0)])["VAN"]
+    assert set(m) == {"Forwards", "Blueline", "Offence"}            # Competition left out
+    assert abs(m["Offence"] - 90 * 2 / 3) < 1e-9
+
+
+def test_standardised():
+    from team_metrics import teams
+    z = teams.standardised({"A": {"m": 10}, "B": {"m": 20}, "C": {"m": None}}, "m")
+    assert z == {"A": -1.0, "B": 1.0}
+    assert teams.standardised({"A": {"m": 5}, "B": {"m": 5}}, "m") == {}

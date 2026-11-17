@@ -8,10 +8,13 @@ the trade deadline shipped in team_seasons/ (deadline.py); a front end draws the
 Team metrics, all from the season so far, not tonight's lineup, each shown as a rank among the 32 teams (1st best):
     P%, PP%, PK%     NHL stats
     Forwards,        the 5v5 overall percentile of every forward (defenceman) who played for the team, averaged
-    Blueline         weighted by ice time; shown curved: its percentile among every team-season in the seasons tracked
+    Blueline         weighted by ice time
     categories       each skater category's 5v5 percentile, averaged by ice time within the forwards and within the
                      defencemen separately, then the two blended by their share of a lineup (12 forwards, 6 defencemen),
                      so the defencemen's longer shifts don't swamp the forwards (Competition left out)
+    (curved)         Forwards, Blueline, the categories and Goaltending also get a percentile: the team's standard score within its
+                     own season, placed among every team-season's from 2016-17 on (team_pool.json holds the seasons
+                     before the ones tracked). Within-season first, since seasons don't share a scale.
     Goaltending      the team's goalies' overall ratings, weighted by games
     overall          the average of a team's metric ranks (all but P%, the standings it's compared with), ranked again
 
@@ -29,6 +32,7 @@ import logging
 import re
 import time
 import unicodedata
+from collections import defaultdict
 from pathlib import Path
 
 import requests
@@ -295,6 +299,59 @@ def roster_ratings(rows: list[dict]) -> dict[str, dict[str, float | None]]:
     return {a: {ROSTER[g]: v for g, v in _weighted(rows, a, _overall).items()} for a in abbrs}
 
 
+def _categories(rows: list[dict]) -> list[str]:
+    return [c for c in (rows[0]["modes"]["5v5"]["cats"] if rows else {}) if c != "Competition"]
+
+
+def skater_metrics(rows: list[dict]) -> dict[str, dict[str, float | None]]:
+    """Every team's skater metrics for a season, {abbr: {metric: value}}: the roster ratings (Forwards, Blueline)
+    and each category's 5v5 percentile, by ice time within forwards and defencemen, then blended 2:1."""
+    cats = _categories(rows)
+    out = {}
+    for a, r in roster_ratings(rows).items():
+        out[a] = dict(r)
+        for c in cats:
+            out[a][c] = _blend(_weighted(rows, a, lambda x: v[0] if (v := x["modes"]["5v5"]["cats"].get(c)) else None))
+    return out
+
+
+def goaltending(goalies: list[dict]) -> dict[str, float]:
+    """Every team's goaltending for a season, {abbr: value}: its goalies' overall ratings (nhl_microstats.goalies),
+    weighted by games. A goalie traded mid-season counts for each of his teams."""
+    num, den = defaultdict(float), defaultdict(float)
+    for g in goalies:
+        if g.get("overall") is None:
+            continue
+        for a in _teams_of(g["team"]):
+            num[a] += g["overall"] * g["gp"]; den[a] += g["gp"]
+    return {a: num[a] / den[a] for a in num if den[a]}
+
+
+# Earlier seasons' team metrics, {"<start year>": {abbr: {metric: value}}}: the skater metrics and Goaltending for the
+# seasons before the ones tracked, kept only so the curves' pool reaches back about ten seasons. Written by
+# `pattullometrics team-pool`. Seasons before 2021-22 have no Edge numbers, so no Speed: its pool starts in 2021-22.
+TEAM_POOL = Path(__file__).with_name("team_pool.json")
+
+
+def shipped_pool() -> dict[int, dict[str, dict[str, float | None]]]:
+    """The earlier seasons' skater metrics that ship with the package, {season: {abbr: metrics}}; {} if none."""
+    if not TEAM_POOL.exists():
+        return {}
+    return {int(y): teams_ for y, teams_ in json.loads(TEAM_POOL.read_text(encoding="utf-8")).items()}
+
+
+def standardised(season: dict[str, dict[str, float | None]], metric: str) -> dict[str, float]:
+    """One season's teams on ``metric`` as standard scores, {abbr: (value - season mean) / season sd}: how far above
+    or below that season's teams each one is. Seasons don't share a scale (the NHL's event recording changes, a season
+    under way runs low), so the curves compare teams to their own season before comparing across seasons."""
+    v = {a: m[metric] for a, m in season.items() if m.get(metric) is not None}
+    if len(v) < 2:
+        return {}
+    mean = sum(v.values()) / len(v)
+    sd = (sum((x - mean) ** 2 for x in v.values()) / len(v)) ** 0.5
+    return {a: (x - mean) / sd for a, x in v.items()} if sd > 0 else {}
+
+
 def curve(value: float | None, pool: list[float]) -> float | None:
     """``value``'s percentile in ``pool`` (0-100, ties counting half): where a team-season stands among them all."""
     if value is None or not pool:
@@ -304,29 +361,24 @@ def curve(value: float | None, pool: list[float]) -> float | None:
     return 100 * (below + ties / 2) / len(pool)
 
 
-def season_teams(y: int, rows: list[dict], gdata: dict, pool: dict[int, list[dict]] | None = None) -> dict | None:
+def season_teams(y: int, rows: list[dict], gdata: dict, pool: dict[int, list[dict]] | None = None,
+                 goalie_pool: dict[int, dict] | None = None) -> dict | None:
     """Season ``y``'s teams and their metrics, from its skaters' and goalies' exported numbers (``rows``: the
     microstats index rows; ``gdata``: the goalie ratings): the season under way from Daily Faceoff and today's
     standings, a complete season from its lineup after the trade deadline (team_seasons/<y>.json). None when
     there's neither. ``pool``: every tracked season's rows ({season: rows}), which the roster ratings are curved
-    against; just this season's when not given.
+    against along with the earlier seasons in team_pool.json; just this season's and those when not given.
+    ``goalie_pool``: every tracked season's goalie ratings ({season: gdata}), for Goaltending's curve.
 
     Returns {"teams": [...], "values": {abbr: {metric: value}}, "ranks": {metric: {abbr: rank}},
-    "curved": {abbr: {roster metric: percentile}}, "overall": {abbr: rank}, "metrics": [metric names in order]}."""
-    cats = [c for c in (rows[0]["modes"]["5v5"]["cats"] if rows else {}) if c != "Competition"]
-    roster = roster_ratings(rows)
+    "curved": {abbr: {skater metric: percentile}}, "overall": {abbr: rank}, "metrics": [metric names in order]}."""
+    skaters = skater_metrics(rows)
+    blank = {name: None for name in [*ROSTER.values(), *_categories(rows)]}
+    goal = goaltending(gdata["goalies"])
 
     # team metrics: the roster ratings; categories by ice time within forwards and defencemen; goaltending by games
     def profile(abbr: str) -> dict:
-        out = dict(roster.get(abbr) or {name: None for name in ROSTER.values()})
-        for c in cats:
-            out[c] = _blend(_weighted(rows, abbr, lambda r: v[0] if (v := r["modes"]["5v5"]["cats"].get(c)) else None))
-        num = den = 0.0
-        for g in gdata["goalies"]:
-            if abbr in _teams_of(g["team"]) and g.get("overall") is not None:
-                num += g["overall"] * g["gp"]; den += g["gp"]
-        out["Goaltending"] = num / den if den else None
-        return out
+        return dict(skaters.get(abbr) or blank) | {"Goaltending": goal.get(abbr)}
     table = standings()
     if table and int(str(table[0]["seasonId"])[:4]) == y:
         teams = _current_teams(y, rows, gdata)
@@ -345,11 +397,22 @@ def season_teams(y: int, rows: list[dict], gdata: dict, pool: dict[int, list[dic
     mean_rank = {a: (sum(r) / len(r) if (r := [ranks[m][a] for m in rated if ranks[m][a] is not None]) else None)
                  for a in values}
 
-    # the roster ratings curved against every team-season tracked
+    # the skater metrics (roster ratings and categories) and Goaltending curved against every team-season tracked and
+    # the earlier seasons that ship with the package: each team's standard score within its own season, placed among
+    # about ten seasons of them (where this team's lead over its league stands among every team's lead over its league)
     seasons = {**(pool or {}), y: rows}
-    every = [roster_ratings(r) for r in seasons.values()]
-    pools = {name: [v for season in every for t in season.values() if (v := t.get(name)) is not None]
-             for name in ROSTER.values()}
-    curved = {a: {name: curve(v[name], pools[name]) for name in ROSTER.values()} for a, v in values.items()}
+    every = {s: skater_metrics(r) for s, r in seasons.items()}
+    for s, g in (goalie_pool or {}).items():
+        for a, v in goaltending(g["goalies"]).items():
+            every.setdefault(s, {}).setdefault(a, {})["Goaltending"] = v
+    every |= {s: m for s, m in shipped_pool().items() if s not in every}
+    curved_metrics = [*blank, "Goaltending"]
+    every[y] = {a: {name: v[name] for name in curved_metrics} for a, v in values.items()}
+    curved = {a: {} for a in values}
+    for name in curved_metrics:
+        z = {s: standardised(m, name) for s, m in every.items()}
+        pool_z = [v for zs in z.values() for v in zs.values()]
+        for a in values:
+            curved[a][name] = curve(z[y].get(a), pool_z)
     return {"teams": teams, "values": values, "ranks": ranks, "curved": curved,
             "overall": _ranks(mean_rank, lower_better=True), "metrics": metrics}
