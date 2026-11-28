@@ -140,7 +140,7 @@ def _matcher(roster: list[list]):
     aren't positions: those match in any group, on the full name only when two players share it."""
     people = [(_key(n), pid, _group(pos)) for n, pid, pos in roster]
 
-    def match(name: str, slot: str):
+    def match(name: str, slot: str, taken: set = frozenset()):
         k, g = _key(name), (None if slot.lower()[:2] in ("sk", "ir") else _group(slot))
         ok = lambda rg: g is None or rg == g
         full = [pid for n, pid, rg in people if n == k and ok(rg)]
@@ -148,7 +148,10 @@ def _matcher(roster: list[list]):
         if len(full) == 1:
             return full[0]
         if g is None and len(full) > 1:
-            return None
+            # two players share the name (the two Elias Petterssons): the one already placed in an even-strength slot
+            # isn't the one on IR or a special-teams unit, so what's left is
+            left = [pid for pid in full if pid not in taken]
+            return left[0] if len(left) == 1 else None
         return last[0] if len(last) == 1 else None
     return match
 
@@ -189,7 +192,7 @@ def _current_teams(y: int, rows: list[dict], gdata: dict) -> list[dict]:
               if p["positionIdentifier"].lower()[:2] not in ("sk", "ir")}
         groups: dict[str, list] = {}
         for p in combos["players"]:
-            pid = ev.get(p["name"]) or match(p["name"], p["positionIdentifier"])
+            pid = ev.get(p["name"]) or match(p["name"], p["positionIdentifier"], taken=set(ev.values()))
             groups.setdefault(p["groupIdentifier"], []).append((pid, p["name"], p["positionIdentifier"].upper()))
         dressed = {pid for g in [*(groups.get(f"f{i}", []) for i in range(1, 5)), *(groups.get(f"d{i}", []) for i in range(1, 4)),
                                  groups.get("g", []), groups.get("ir", [])] for pid, _, _ in g}

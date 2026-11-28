@@ -11,6 +11,8 @@ def test_team_lineup_matching():
     assert match("Elias Pettersson", "C") == 1
     assert match("Elias Nils Pettersson", "LD") == 2       # Daily Faceoff's name for the defenceman: last name, in the D
     assert match("Elias Pettersson", "sk1") is None        # special teams: no position, two of them
+    assert match("Elias Pettersson", "ir2", taken={2}) == 1   # the defenceman already dresses, so the one on IR is the forward
+    assert match("Elias Pettersson", "ir2", taken={1, 2}) is None
     assert match("Brock Boeser", "sk2") == 3
     assert match("Thatcher Demko", "ir1") == 4
     assert match("Nobody Here", "C") is None
