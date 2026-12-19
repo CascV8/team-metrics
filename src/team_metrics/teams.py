@@ -121,7 +121,11 @@ def lineups_fingerprint() -> str:
 
 def _summary(y: int) -> list[dict]:
     """The NHL's team summary for season ``y``, regular season."""
-    return _get(f"{STATS}/team/summary", params={"cayenneExp": f"seasonId={y}{y + 1} and gameTypeId=2", "limit": -1}).json()["data"]
+    # The stats API 400s on anything but this request: these parameters in this order, the sort as compact JSON,
+    # and the filter's terms as game type, season end, season start.
+    params = {"isAggregate": "false", "isGame": "false", "sort": '[{"property":"teamId","direction":"ASC"}]',
+              "start": 0, "limit": 100, "cayenneExp": f"gameTypeId=2 and seasonId<={y}{y + 1} and seasonId>={y}{y + 1}"}
+    return _get(f"{STATS}/team/summary", params=params).json()["data"]
 
 
 
